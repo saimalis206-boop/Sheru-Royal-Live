@@ -6,6 +6,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -14,30 +17,75 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Extract all project ZIP files
+        shell: bash
+        run: |
+          set -e
+          mkdir -p _ci_unpacked
+
+          find . -type f -iname '*.zip' \
+            -not -path './_ci_unpacked/*' \
+            -print0 |
+          while IFS= read -r -d '' file; do
+            echo "Extracting: $file"
+            folder="_ci_unpacked/$(basename "$file" .zip)"
+            mkdir -p "$folder"
+            unzip -oq "$file" -d "$folder"
+          done
+
+      - name: Find Android Project
+        id: locate
+        shell: bash
+        run: |
+          set -e
+
+          SETTINGS=$(find . \
+            -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path './.git/*' \
+            -not -path './.github/*' \
+            -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle(.kts) not found."
+            echo "ZIP files found:"
+            find . -type f -iname '*.zip'
+            echo "Extracted files:"
+            find _ci_unpacked -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: Android app module not found."
+            exit 1
+          fi
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Android project found: $PROJECT_DIR"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Find Android project
-        id: locate
-        run: |
-          WRAPPER=$(find . -type f -name gradlew -print -quit)
-          if [ -z "$WRAPPER" ]; then
-            echo "ERROR: gradlew file not found. Upload the complete Android project."
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$WRAPPER")
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          chmod +x "$WRAPPER"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Build Android APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: ./gradlew :app:assembleDebug
+        shell: bash
+        run: |
+          gradle --no-daemon :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: sheru-royal-live-debug-apk
+          name: Sheru-Royal-Live-APK
           path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
